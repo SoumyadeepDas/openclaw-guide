@@ -1,16 +1,23 @@
-# React + Vite
+# 🦞 OpenClaw Architecture Guide
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+An interactive visual guide to understanding OpenClaw's architecture — explained for Java/Spring Boot developers.
 
-Currently, two official plugins are available:
+## 🔗 Live Demo
+👉 [https://soumyadeepdas.github.io/openclaw-guide/](https://soumyadeepdas.github.io/openclaw-guide/)
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## 📖 What's Inside
+- **🗺️ Big Picture** — What OpenClaw is and how it maps to Spring Boot concepts
+- **🧩 9 Modules** — Interactive expandable cards for each architectural module
+- **🔄 Message Flow** — Step-by-step journey of a message through the system
+- **⚖️ Variants** — Comparison of OpenClaw, NanoClaw, IronClaw, Nanobot, PicoClaw
+- **☕ Spring Analogy** — Full 1:1 translation of every OpenClaw concept to Spring Boot
 
-## React Compiler
+## 🛠️ Built With
+- React + Vite
+- No UI libraries — pure inline styles
+- Deployed via GitHub Pages
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## 👤 Author
+**Soumyadeep Das**
+> powered by ☕ coffee, Spring Boot & questionable life choices
 
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
