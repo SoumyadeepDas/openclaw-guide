@@ -31,54 +31,72 @@ const modules = [
     desc: "The brain. Runs the AI reasoning loop — reads your message, thinks, decides whether to respond or use a tool.",
     springNote: "Think of it like your Spring Boot main application class — the entry point that orchestrates everything.",
     detail: "In Linux, the kernel is the core that manages all hardware. Similarly, Agent Core manages the entire conversation lifecycle: it holds the LLM call, tool dispatch, context assembly, and streaming response back to the user. OpenClaw uses a framework called Pi for this loop.",
+    javaLib: "Spring Boot @Service + BlockingQueue + Executors",
+    javaCode: `@Service public class AgentService {\n  private final BlockingQueue<Message> queue = new LinkedBlockingQueue<>();\n\n  @PostConstruct public void startLoop() {\n    Executors.newSingleThreadExecutor().submit(() -> {\n      while (true) {\n        Message msg = queue.take(); // wait for next message\n        String ctx = memory.load(msg.sessionId());\n        LlmResponse res = llm.call(buildPrompt(ctx, msg));\n        if (res.wantsTool()) {\n          String result = tools.run(res.toolName(), res.args());\n          res = llm.call(buildPrompt(ctx, msg) + result);\n        }\n        channel.send(msg.replyTo(), res.text());\n      }\n    });\n  }\n  public void enqueue(Message m) { queue.offer(m); }\n}`,
   },
   {
     id: 2, name: "LLM Provider", tag: "DEVICE DRIVERS", color: "#3ab8a8",
     desc: "Abstraction layer over AI models: Claude, GPT-4, Gemini, Ollama, etc. Swap models without touching core code.",
     springNote: "Exactly like a Spring WebClient that calls external REST APIs — you configure the URL/key, it handles the HTTP.",
     detail: "OpenClaw supports 4+ providers with circuit breakers (fallback if one fails) and response caching. You configure which provider to use in openclaw.json and the Agent Core never knows the difference.",
+    javaLib: "Spring WebFlux WebClient + Resilience4j @CircuitBreaker + @ConditionalOnProperty",
+    javaCode: `public interface LlmProvider { LlmResponse call(String prompt); }\n\n@Component\n@ConditionalOnProperty(name="agent.llm", havingValue="claude")\npublic class AnthropicProvider implements LlmProvider {\n  private final WebClient client = WebClient.builder()\n    .baseUrl("https://api.anthropic.com")\n    .defaultHeader("x-api-key", apiKey).build();\n\n  @CircuitBreaker(name="llm", fallbackMethod="fallback")\n  public LlmResponse call(String prompt) {\n    return client.post().uri("/v1/messages")\n      .bodyValue(Map.of("model","claude-sonnet-4-6",\n        "messages", List.of(Map.of("role","user","content",prompt))))\n      .retrieve().bodyToMono(LlmResponse.class).block();\n  }\n  public LlmResponse fallback(String p, Exception e) {\n    return new LlmResponse("LLM unavailable, try again.");\n  }\n}`,
   },
   {
     id: 3, name: "Channel Adapter", tag: "DISPLAY SERVER / TTY", color: "#6b8ed4",
     desc: "Connects 30+ messaging platforms: WhatsApp, Telegram, Slack, Discord, CLI, Web UI. Each is a plugin.",
     springNote: "Like a Spring @RestController — it receives incoming requests (messages) and sends responses. But instead of HTTP, the 'request' is a WhatsApp message.",
     detail: "Each channel implements 4 interfaces: ChannelMessagingAdapter (send/receive), ChannelSecurityAdapter (auth), ChannelSetupAdapter (account linking), and optionally ChannelGroupAdapter. This is the plugin contract.",
+    javaLib: "telegrambots-spring-boot-starter / Meta WhatsApp Cloud API webhook / Slack Bolt Java",
+    javaCode: `public interface ChannelAdapter {\n  String name();\n  void send(String recipientId, String text);\n}\n\n// Telegram\n@Component\npublic class TelegramAdapter extends TelegramLongPollingBot\n    implements ChannelAdapter {\n  public void onUpdateReceived(Update u) {\n    agent.enqueue(new Message(\n      "tg_"+u.getMessage().getChatId(),\n      u.getMessage().getText(), "telegram"));\n  }\n  public void send(String chatId, String text) {\n    execute(new SendMessage(chatId, text));\n  }\n}\n\n// WhatsApp via webhook\n@PostMapping("/webhook/whatsapp")\npublic void onWhatsApp(@RequestBody WhatsAppPayload p) {\n  agent.enqueue(normalize(p));\n}`,
   },
   {
     id: 4, name: "Tool Registry", tag: "COREUTILS / PACKAGE MGR", color: "#a87dd4",
     desc: "Capabilities the agent can use: browser automation, bash execution, file operations, canvas drawing, cron jobs.",
     springNote: "Like your @Service and @Component beans. The agent calls tool names, the registry finds and executes the right implementation.",
     detail: "OpenClaw ships 48+ built-in tools and supports MCP (Model Context Protocol) servers as external tool providers. Tools are the bridge from 'text conversation' to 'real-world actions'.",
+    javaLib: "ApplicationContext.getBeansOfType() + Playwright Java (browser) + ProcessBuilder (bash)",
+    javaCode: `public interface Tool {\n  String name();\n  String execute(Map<String, Object> args);\n}\n\n@Service public class ToolRegistry {\n  private final Map<String, Tool> tools;\n  public ToolRegistry(ApplicationContext ctx) {\n    tools = ctx.getBeansOfType(Tool.class).values()\n      .stream().collect(toMap(Tool::name, t -> t));\n  }\n  public String run(String name, Map<String,Object> args) {\n    return tools.get(name).execute(args);\n  }\n}\n\n@Component public class BashTool implements Tool {\n  public String name() { return "bash"; }\n  public String execute(Map<String,Object> args) {\n    // Always sandbox in Docker!\n    return dockerExec((String) args.get("command"));\n  }\n}`,
   },
   {
     id: 5, name: "Memory & State", tag: "FILESYSTEM", color: "#d4a72a",
     desc: "Persists conversation history, session data, and semantic vector search for long-term memory.",
     springNote: "Your JPA entities + repositories. Short-term = session (like HTTP session), long-term = vector DB (like a search index in your DB).",
     detail: "OpenClaw uses SQLite-vec for vector embeddings. This lets the agent say 'remember when we discussed X last week?' — it does semantic similarity search over past conversations.",
+    javaLib: "Spring Data JPA (short-term) + Spring AI VectorStore + PGVector / Chroma (long-term)",
+    javaCode: `@Entity public class ConversationTurn {\n  @Id @GeneratedValue private Long id;\n  private String sessionId, role, content;\n  private Instant timestamp;\n}\n\n@Service public class MemoryService {\n  private final ConversationRepo repo;\n  private final VectorStore vectorStore; // PGVector\n\n  public String load(String sessionId, String query) {\n    // Short-term: last 10 turns\n    var recent = repo.findTop10BySessionIdOrderByTimestampDesc(sessionId);\n    // Long-term: semantic similarity search\n    var relevant = vectorStore.similaritySearch(\n      SearchRequest.query(query).withTopK(5));\n    return format(recent, relevant);\n  }\n  public void save(String sid, String user, String bot) {\n    repo.save(new ConversationTurn(sid,"user",user));\n    repo.save(new ConversationTurn(sid,"assistant",bot));\n    vectorStore.add(List.of(new Document(bot)));\n  }\n}`,
   },
   {
     id: 6, name: "Sandbox / Security", tag: "SELINUX / APPARMOR", color: "#d45a5a",
     desc: "Controls what the agent can access. Workspace restrictions, DM policies, pairing codes for device auth.",
     springNote: "Spring Security with role-based access. Each 'workspace' is a sandboxed environment where the agent can only see its assigned files.",
     detail: "Trust model: single trusted operator. Pairing codes authenticate new devices. DM policies control who can message the bot. exec approval mode can require human confirmation before running shell commands.",
+    javaLib: "Spring Security + JWT + Docker ProcessBuilder sandbox + prompt injection filter",
+    javaCode: `@Configuration @EnableWebSecurity\npublic class SecurityConfig {\n  @Bean public SecurityFilterChain chain(HttpSecurity h) throws Exception {\n    return h.authorizeHttpRequests(a -> a\n        .requestMatchers("/webhook/**").permitAll()\n        .anyRequest().authenticated())\n      .oauth2ResourceServer(o -> o.jwt(Customizer.withDefaults()))\n      .build();\n  }\n}\n\n// Docker-sandboxed bash tool:\nprivate String dockerExec(String cmd) throws Exception {\n  Process p = new ProcessBuilder(\n    "docker","run","--rm","--network=none","--memory=128m",\n    "alpine","sh","-c", cmd).start();\n  p.waitFor(10, TimeUnit.SECONDS);\n  return new String(p.getInputStream().readAllBytes());\n}`,
   },
   {
     id: 7, name: "Scheduler", tag: "SYSTEMD / CRON", color: "#5ad47a",
     desc: "Cron jobs, heartbeat checks, scheduled routines. Lets the agent do things on a timer, not just on-demand.",
     springNote: "Exactly @Scheduled in Spring — define a cron expression, the agent runs that task automatically.",
     detail: "Example: 'every morning at 8am, check my emails and give me a summary'. The scheduler wakes the agent, runs the task, and sends the result to your configured channel.",
+    javaLib: "@Scheduled + @EnableScheduling + TaskScheduler (dynamic crons stored in DB)",
+    javaCode: `@Service public class SchedulerService {\n  private final AgentService agent;\n  private final TaskScheduler taskScheduler;\n\n  // Heartbeat every 30 minutes — makes agent feel "alive"\n  @Scheduled(fixedDelay = 1_800_000)\n  public void heartbeat() {\n    agent.enqueue(new Message("system",\n      "Check email/calendar for anything urgent. "\n      + "If nothing found, reply HEARTBEAT_OK only."));\n  }\n\n  // Morning briefing at 9 AM\n  @Scheduled(cron = "0 0 9 * * *")\n  public void morning() {\n    agent.enqueue(new Message("system",\n      "Give me my morning briefing."));\n  }\n\n  // Dynamic cron from DB\n  public void register(String cron, String prompt) {\n    taskScheduler.schedule(\n      () -> agent.enqueue(new Message("system", prompt)),\n      new CronTrigger(cron));\n  }\n}`,
   },
   {
     id: 8, name: "Configuration", tag: "/ETC + DOTFILES", color: "#a8d45a",
     desc: "JSON5 config file with Zod validation, hot-reload (no restart needed), environment variable substitution.",
     springNote: "application.properties or application.yml with @ConfigurationProperties. Hot-reload is like Spring DevTools — changes apply immediately.",
     detail: "Config lives at ~/.openclaw/openclaw.json. The Gateway watches the file and applies changes live. Zod schema validation means misconfigured files are caught before they cause runtime errors.",
+    javaLib: "@ConfigurationProperties + @Validated + Spring Cloud Config (hot reload in prod)",
+    javaCode: `@ConfigurationProperties(prefix = "agent")\n@Validated\npublic record AgentConfig(\n  @NotBlank String llm,          // claude / openai / ollama\n  @NotBlank String llmApiKey,\n  @NotNull List<String> channels, // [telegram, whatsapp]\n  @Min(1)  int maxTokens,\n  boolean  heartbeatEnabled,\n  String   heartbeatCron\n) {}\n\n// application.yml:\n// agent:\n//   llm: claude\n//   llm-api-key: \${ANTHROPIC_API_KEY}\n//   channels: [telegram, whatsapp]\n//   max-tokens: 4000\n//   heartbeat-enabled: true\n//   heartbeat-cron: "0 */30 * * * *"`,
   },
   {
     id: 9, name: "Gateway / API", tag: "NETWORK STACK", color: "#5ab8d4",
     desc: "WebSocket server that is the single control plane: authenticates connections, routes messages, manages lifecycle.",
     springNote: "Spring API Gateway. All traffic (channels, web UI, companion apps, CLI) connects here first. It's the single front door.",
     detail: "Runs on port 18789. Issues bearer tokens for device auth. The Gateway instantiates agents, manages session lifecycle, routes inbound messages to the right agent, and serves the React web dashboard. It is the 'god object' that holds everything together.",
+    javaLib: "spring-boot-starter-websocket + STOMP + SockJS + spring-cloud-gateway",
+    javaCode: `@Configuration @EnableWebSocketMessageBroker\npublic class GatewayConfig implements WebSocketMessageBrokerConfigurer {\n  public void configureMessageBroker(MessageBrokerRegistry r) {\n    r.enableSimpleBroker("/topic");\n    r.setApplicationDestinationPrefixes("/app");\n  }\n  public void registerStompEndpoints(StompEndpointRegistry r) {\n    r.addEndpoint("/gateway").withSockJS();\n  }\n}\n\n@Controller public class GatewayController {\n  @MessageMapping("/message")\n  public void handle(IncomingMessage msg, Principal user) {\n    String agentId = bindingService.resolve(msg.channel(), user);\n    agentService.enqueue(agentId, msg);\n  }\n}`,
   },
 ];
 
@@ -107,10 +125,11 @@ export default function App() {
 
   const tabs = [
     { id: "overview", label: "🗺️ Big Picture" },
-    { id: "modules", label: "🧩 9 Modules" },
-    { id: "flow", label: "🔄 Message Flow" },
+    { id: "modules",  label: "🧩 9 Modules" },
+    { id: "flow",     label: "🔄 Message Flow" },
     { id: "variants", label: "⚖️ Variants" },
-    { id: "spring", label: "☕ Spring Analogy" },
+    { id: "spring",   label: "☕ Spring Analogy" },
+    { id: "build",    label: "🔨 Build in Java" },
   ];
 
   return (
@@ -261,10 +280,22 @@ export default function App() {
                       <div className="fade-in" style={{ borderTop: `1px solid ${m.color}30`, padding: "16px 16px 20px 16px" }}>
                         <p style={{ color: palette.text, fontSize: 13, lineHeight: 1.75, marginBottom: 12 }}>{m.desc}</p>
                         <p style={{ color: palette.textDim, fontSize: 12, lineHeight: 1.75, marginBottom: 14 }}>{m.detail}</p>
-                        <div style={{ background: palette.surface, borderRadius: 8, padding: 14, border: `1px solid ${palette.teal}30` }}>
+                        <div style={{ background: palette.surface, borderRadius: 8, padding: 14, border: `1px solid ${palette.teal}30`, marginBottom: 14 }}>
                           <div style={{ fontSize: 10, color: palette.teal, fontFamily: "monospace", letterSpacing: 2, marginBottom: 6 }}>☕ SPRING BOOT ANALOGY</div>
                           <div style={{ fontSize: 13, color: palette.text }}>{m.springNote}</div>
                           <div style={{ fontSize: 12, color: palette.muted, marginTop: 6, fontFamily: "monospace" }}>≈ {springAnalogy[m.name]?.spring}</div>
+                        </div>
+
+                        {/* Java build section */}
+                        <div style={{ background: `${m.color}10`, borderRadius: 8, padding: 14, border: `1px solid ${m.color}30` }}>
+                          <div style={{ fontSize: 10, color: m.color, fontFamily: "monospace", letterSpacing: 2, marginBottom: 6 }}>🔨 HOW TO BUILD IN JAVA</div>
+                          <div style={{ fontSize: 11, color: palette.teal, fontFamily: "monospace", marginBottom: 10, background: `${palette.teal}12`, padding: "4px 8px", borderRadius: 4, display: "inline-block" }}>{m.javaLib}</div>
+                          <pre style={{
+                            background: palette.bg, border: `1px solid ${palette.border}`,
+                            borderRadius: 6, padding: 12, fontSize: 10.5, color: palette.textDim,
+                            fontFamily: "monospace", lineHeight: 1.65, margin: 0,
+                            overflowX: "auto", whiteSpace: "pre-wrap",
+                          }}>{m.javaCode}</pre>
                         </div>
                       </div>
                     )}
@@ -433,7 +464,7 @@ export default function App() {
                   background: palette.card, border: `1px solid ${palette.border}`,
                   borderRadius: 8, padding: "10px 14px",
                 }}>
-                  <span style={{ fontSize: 16 }}>{row.icon}</span>
+                  <span className="spring-icon" style={{ fontSize: 16 }}>{row.icon}</span>
                   <div>
                     <div style={{ fontSize: 11, color: palette.accent, fontFamily: "monospace", marginBottom: 2 }}>OPENCLAW</div>
                     <div style={{ fontSize: 12, color: palette.text }}>{row.oc}</div>
@@ -451,6 +482,94 @@ export default function App() {
                 <strong>🎓 The big conceptual difference:</strong> In Spring Boot, the "client" is a browser or mobile app making HTTP calls. In OpenClaw, the "client" is a messaging platform (WhatsApp, Telegram) and the "user interface" is just a chat window. Everything else — service layer, DB, external API calls, scheduling — maps almost 1:1.
               </CalloutBox>
             </div>
+          </div>
+        )}
+
+        {/* BUILD IN JAVA */}
+        {activeTab === "build" && (
+          <div style={{ paddingTop: 32 }}>
+            <SectionHeader title="Build OpenClaw in Java" sub="Your complete tech stack" />
+
+            {/* Collapsible Disclaimer */}
+            <DisclaimerBox />
+
+            <CalloutBox color={palette.teal}>
+              <strong>The good news:</strong> You already know everything you need. Building an AI agent gateway in Java is just wiring together Spring Boot components you've used before — WebClient, @Scheduled, JPA, Security — with one AI API call added to the mix.
+            </CalloutBox>
+
+            <SectionHeader title="Layer-by-Layer Tech Stack" sub="What Java library maps to each module" />
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 28 }}>
+              {[
+                { layer:"Agent Core Loop",       tech:"@Service + BlockingQueue + Executors.newSingleThreadExecutor()", color:"#d4792a" },
+                { layer:"LLM Provider",           tech:"WebClient + @ConditionalOnProperty + Resilience4j @CircuitBreaker", color:"#3ab8a8" },
+                { layer:"Channel — Telegram",     tech:"telegrambots-spring-boot-starter 6.9.7.1", color:"#6b8ed4" },
+                { layer:"Channel — WhatsApp",     tech:"Meta Cloud API + @PostMapping webhook", color:"#6b8ed4" },
+                { layer:"Channel — Slack",        tech:"Slack Bolt Java SDK (com.slack.api:bolt)", color:"#6b8ed4" },
+                { layer:"Tool Registry",          tech:"ApplicationContext.getBeansOfType(Tool.class)", color:"#a87dd4" },
+                { layer:"Browser Tool",           tech:"Playwright for Java (com.microsoft.playwright:playwright)", color:"#a87dd4" },
+                { layer:"Bash Tool (sandboxed)",  tech:"ProcessBuilder + Docker --network=none --memory=128m", color:"#d45a5a" },
+                { layer:"Short-term Memory",      tech:"Spring Data JPA + PostgreSQL (ConversationTurn @Entity)", color:"#d4a72a" },
+                { layer:"Long-term Memory",       tech:"Spring AI VectorStore + PGVector (spring-ai-pgvector-store)", color:"#d4a72a" },
+                { layer:"Security / Auth",        tech:"Spring Security + JWT (spring-boot-starter-oauth2-resource-server)", color:"#d45a5a" },
+                { layer:"Scheduler / Heartbeat",  tech:"@Scheduled + TaskScheduler for dynamic DB-stored crons", color:"#5ad47a" },
+                { layer:"Configuration",          tech:"@ConfigurationProperties + @Validated (Jakarta Validation)", color:"#a8d45a" },
+                { layer:"Gateway / WebSocket",    tech:"@EnableWebSocketMessageBroker + STOMP + SockJS", color:"#5ab8d4" },
+                { layer:"Multi-agent events",     tech:"ApplicationEventPublisher + @EventListener", color:"#5ab8d4" },
+              ].map((r, i) => (
+                <div key={i} style={{
+                  background: palette.card, borderLeft: `3px solid ${r.color}`,
+                  border: `1px solid ${r.color}20`, borderRadius: 8, padding: "10px 14px",
+                }}>
+                  <div style={{ fontSize: 11, color: r.color, fontFamily: "monospace", letterSpacing: 1, marginBottom: 3 }}>{r.layer}</div>
+                  <div style={{ fontSize: 12, color: palette.textDim, fontFamily: "monospace" }}>{r.tech}</div>
+                </div>
+              ))}
+            </div>
+
+            <SectionHeader title="Maven Dependencies" sub="Add to your pom.xml" />
+            <pre style={{
+              background: palette.card, border: `1px solid ${palette.border}`,
+              borderRadius: 10, padding: 16, fontSize: 11, color: palette.textDim,
+              fontFamily: "monospace", lineHeight: 1.7, overflowX: "auto",
+              whiteSpace: "pre-wrap", marginBottom: 28,
+            }}>{`<!-- Spring Boot -->\nspring-boot-starter-web\nspring-boot-starter-websocket\nspring-boot-starter-data-jpa\nspring-boot-starter-security\nspring-boot-starter-webflux\nspring-boot-starter-validation\nspring-boot-starter-oauth2-resource-server\n\n<!-- Resilience (LLM fallback) -->\nio.github.resilience4j:resilience4j-spring-boot3\n\n<!-- Channels -->\norg.telegram:telegrambots-spring-boot-starter:6.9.7.1\ncom.slack.api:bolt-servlet:1.39.0\n\n<!-- Long-term memory -->\norg.springframework.ai:spring-ai-pgvector-store-spring-boot-starter\n\n<!-- Browser automation -->\ncom.microsoft.playwright:playwright:1.44.0`}</pre>
+
+            <SectionHeader title="Package Structure" sub="Recommended project layout" />
+            <pre style={{
+              background: palette.card, border: `1px solid ${palette.border}`,
+              borderRadius: 10, padding: 16, fontSize: 11, color: palette.textDim,
+              fontFamily: "monospace", lineHeight: 1.8, overflowX: "auto",
+              whiteSpace: "pre-wrap", marginBottom: 28,
+            }}>{`com.yourname.agent/\n├── AgentApplication.java       ← @SpringBootApplication\n├── gateway/\n│   ├── GatewayConfig.java        ← @EnableWebSocketMessageBroker\n│   └── GatewayController.java    ← @MessageMapping\n├── channel/\n│   ├── ChannelAdapter.java       ← interface\n│   ├── TelegramAdapter.java\n│   └── WhatsAppAdapter.java\n├── agent/\n│   ├── AgentService.java         ← the loop\n│   └── PromptBuilder.java\n├── llm/\n│   ├── LlmProvider.java          ← interface\n│   ├── AnthropicProvider.java\n│   └── OpenAiProvider.java\n├── tools/\n│   ├── Tool.java                 ← interface\n│   ├── ToolRegistry.java\n│   ├── BashTool.java\n│   └── BrowserTool.java\n├── memory/\n│   ├── ConversationTurn.java     ← @Entity\n│   ├── ConversationRepo.java     ← JpaRepository\n│   └── MemoryService.java\n├── scheduler/\n│   └── SchedulerService.java     ← @Scheduled\n└── config/\n    └── AgentConfig.java          ← @ConfigurationProperties`}</pre>
+
+            <SectionHeader title="The 5 Input Streams" sub="What makes the agent feel alive — not just a chatbot" />
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 24 }}>
+              {[
+                { n:1, title:"Human messages",    desc:"WhatsApp/Telegram/Slack → webhook → enqueue()",             java:"@PostMapping webhook → agentService.enqueue()",    color:"#3ab8a8" },
+                { n:2, title:"Heartbeat (pulse)", desc:"Fires every 30 min, checks for urgent things silently",     java:"@Scheduled(fixedDelay = 1_800_000)",                color:"#5ad47a" },
+                { n:3, title:"Cron jobs",         desc:"9 AM daily → morning briefing, reminders, summaries",       java:"@Scheduled(cron = \"0 0 9 * * *\")",               color:"#d4a72a" },
+                { n:4, title:"Webhooks",          desc:"GitHub PR / Jira ticket pushed straight into agent queue",  java:"@PostMapping(\"/webhook/github\")",                 color:"#a87dd4" },
+                { n:5, title:"Multi-agent",       desc:"Agent A finishes work → triggers Agent B to continue",      java:"ApplicationEventPublisher.publishEvent()",          color:"#6b8ed4" },
+              ].map((s, i) => (
+                <div key={i} style={{
+                  background: palette.card, borderLeft: `3px solid ${s.color}`,
+                  border: `1px solid ${s.color}25`, borderRadius: 8, padding: "12px 16px",
+                }}>
+                  <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
+                    <span style={{ color: s.color, fontWeight: 700, fontFamily: "monospace", fontSize: 18, minWidth: 22 }}>{s.n}</span>
+                    <div style={{ flex: 1 }}>
+                      <div style={{ fontSize: 13, fontWeight: 600, color: palette.text, marginBottom: 3 }}>{s.title}</div>
+                      <div style={{ fontSize: 12, color: palette.textDim, marginBottom: 8 }}>{s.desc}</div>
+                      <code style={{ fontSize: 11, color: s.color, background: `${s.color}12`, padding: "3px 8px", borderRadius: 4 }}>{s.java}</code>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <CalloutBox color="#d45a5a">
+              <strong>⚠️ Security Warning:</strong> Giving an AI access to your shell is dangerous. A malicious message can trick the agent into running harmful commands (prompt injection). Always run BashTool inside Docker with <code style={{ background:"#d45a5a20", padding:"1px 4px", borderRadius:3 }}>--network=none --memory=128m</code>. Never expose this on a public server without sandboxing.
+            </CalloutBox>
           </div>
         )}
 
@@ -478,7 +597,16 @@ export default function App() {
         @media (max-width: 600px) {
           .grid-2col { grid-template-columns: 1fr !important; }
           .grid-3col { grid-template-columns: 1fr 1fr !important; }
-          .spring-row { grid-template-columns: 30px 1fr !important; }
+          .spring-row {
+            grid-template-columns: 1fr !important;
+            gap: 0 !important;
+          }
+          .spring-row .spring-icon { display: none !important; }
+          .spring-row > div { 
+            padding: 6px 0 !important;
+            border-top: 1px solid #2e2b24;
+          }
+          .spring-row > div:first-of-type { border-top: none !important; }
           .flow-detail { padding-left: 16px !important; }
           .header-title { font-size: 22px !important; }
           .tab-bar { gap: 4px !important; }
@@ -486,6 +614,42 @@ export default function App() {
           .layer-note { display: none !important; }
         }
       `}</style>
+    </div>
+  );
+}
+
+function DisclaimerBox() {
+  const [open, setOpen] = useState(false);
+  return (
+    <div style={{
+      background: "#2a1f0e", border: "1px solid #d4792a",
+      borderLeft: "4px solid #d4792a", borderRadius: 10,
+      marginBottom: 20, overflow: "hidden",
+    }}>
+      <div onClick={() => setOpen(!open)} style={{
+        padding: "14px 18px", cursor: "pointer",
+        display: "flex", alignItems: "center", justifyContent: "space-between",
+      }}>
+        <span style={{ fontSize: 13, color: "#d4792a", fontWeight: 700, fontFamily: "monospace" }}>
+          ⚠️ DISCLAIMER — This is a rough blueprint, not production code
+        </span>
+        <span style={{ color: "#d4792a", fontSize: 14, transition: "transform 0.2s",
+          display: "inline-block", transform: open ? "rotate(180deg)" : "rotate(0deg)" }}>▼</span>
+      </div>
+      {open && (
+        <div className="fade-in" style={{ padding: "0 18px 16px", borderTop: "1px solid #d4792a30" }}>
+          <ul style={{ fontSize: 12, color: palette.textDim, lineHeight: 2, marginTop: 12, paddingLeft: 20 }}>
+            <li>All dependency versions shown need to be <strong style={{ color: palette.text }}>verified properly</strong> before use — some may be outdated</li>
+            <li>Third-party channel APIs (WhatsApp, Telegram, Slack) change frequently — always check their official docs</li>
+            <li>The code snippets are <strong style={{ color: palette.text }}>illustrative pseudocode</strong> — real implementations need proper error handling, null checks, and DTO mapping</li>
+            <li>Multi-user scenarios need per-session queues or a reactive pipeline, not a single BlockingQueue</li>
+            <li>Never run tool execution (bash/browser) without proper sandboxing in production</li>
+          </ul>
+          <p style={{ fontSize: 12, color: palette.muted, marginTop: 8, fontStyle: "italic" }}>
+            Think of this as a senior dev's napkin sketch — directionally correct, but needs proper engineering before it ships.
+          </p>
+        </div>
+      )}
     </div>
   );
 }
